@@ -1,6 +1,10 @@
-# Restaurant Finder Cloud Run deployment
+# Restaurant Finder Cloud Run Deployment
 
-This directory contains the complete Restaurant Finder deployment. It includes the Lit frontend source and compiled assets, the Python A2A agent, the A2UI Python SDK code used by the agent, and the Cloud Run build files. Building and deploying do not read files outside this directory.
+This repository contains the complete **Restaurant Finder** application and agent. It is a full-stack demo showcasing an agent that uses the **Agent-to-User Interface (A2UI)** protocol to render rich, interactive UI components (such as lists, forms, and confirmations) dynamically in a web frontend.
+
+The project bundles a **Lit frontend**, a **Python A2A (Agent-to-Agent/App) agent** powered by the Google Agent Development Kit (ADK), and a Python SDK for parsing and validating A2UI messages.
+
+---
 
 ## Screenshots
 
@@ -10,9 +14,23 @@ This directory contains the complete Restaurant Finder deployment. It includes t
   <img src="doc/restaurant-finder4.png" alt="Restaurant results with the A2UI JSON inspector" width="32%" />
 </p>
 
-## How the app and agent work
+---
 
-The container runs one Python process on the port assigned by Cloud Run. Its Starlette application handles the A2A routes and serves the compiled Lit frontend and restaurant images. Keeping both parts on one origin lets the browser call the agent without a separate API host or CORS configuration.
+## Prerequisites
+
+Before building or running the application, ensure you have the following installed on your local machine:
+
+* **Node.js 20+** and **Yarn** (with Corepack enabled) — for compiling the Lit frontend.
+* **Python 3.12+** — for running the local Python server and learning scripts.
+* **Docker** — for building and running local container images.
+* **Google Cloud SDK (`gcloud`)** — for deploying to Google Cloud Run.
+* **An active GCP Project** with billing and Vertex AI enabled.
+
+---
+
+## How the App and Agent Work
+
+The container runs a single Python process on the port assigned by Cloud Run. A **Starlette application** serves the compiled static Lit frontend, hosts local restaurant fallback images, and handles incoming A2A JSON-RPC requests on the same origin. This unified design avoids Cross-Origin Resource Sharing (CORS) complexities and simplifies routing.
 
 ```mermaid
 flowchart LR
@@ -41,114 +59,187 @@ flowchart LR
     Agent -->|"A2A response"| Browser
 ```
 
-1. The browser loads the compiled Lit application from `/`.
-2. The frontend reads `/.well-known/agent-card.json` to discover the agent URL and its supported A2UI extensions. The card uses the same canonical Cloud Run URL as the page.
-3. A user message is sent to `/` as an A2A JSON-RPC request. The request identifies the A2UI protocol version supported by the frontend.
-4. The A2A request handler passes the message to the restaurant agent. Its restaurant lookup tool asks Gemini for current results using Google Maps grounding.
-5. If the grounded lookup fails or returns no results, the tool uses the bundled New York restaurant data. The fallback data includes Chinese and Mexican restaurants and is filtered by cuisine.
-6. The lookup tool normalizes links and selects a local restaurant image or a cuisine-specific Unsplash image. When a Google Places API key is available, the completed A2UI response can replace those images with Places photos.
-7. Gemini generates the answer and the A2UI JSON that describes the interface. The bundled A2UI SDK validates and converts that output into A2A response parts.
-8. The Lit client reads those parts and renders the returned components. Later form actions are sent through the same A2A route so the agent can continue the interaction.
+### Flow of Execution
 
-The client uses streaming by default. A2UI segments can reach the browser before the optional Places photo postprocessor runs, so Places photo replacements apply only when the modified final response is sent to the client. Local and Unsplash image selection happens inside the lookup tool and works in streaming responses.
+1. **Frontend Load**: The browser loads the compiled Lit web app from the root path `/`.
+2. **Discovery**: The frontend reads `/.well-known/agent-card.json` to discover the agent's metadata, URL endpoint, and supported A2UI extensions/versions.
+3. **RPC Request**: When the user sends a message, the client posts an A2A JSON-RPC request to `/` outlining the user input and the client's supported A2UI capabilities.
+4. **Live Search Grounding**: The ADK agent receives the message. If the user is searching for restaurants, it invokes the `get_restaurants` tool, which queries **Gemini** with **Google Maps grounding** to fetch live restaurant listings.
+5. **Data Fallback**: If the live grounded search fails or returns no results, the tool automatically falls back to pre-bundled mock data for New York restaurants (contained in `agent/restaurant_data.json`).
+6. **Photo Post-Processing**: The agent processes image links. If `GOOGLE_PLACES_API_KEY` is supplied, it calls the Google Places API to dynamically swap local/Unsplash placeholders with real Google Places photos.
+7. **UI Generation & Validation**: The agent asks Gemini to generate the interactive interface described in the system prompt. The pre-compiled A2UI SDK validates the returned JSON against the official schema and streams individual segments back to the client.
+8. **Interactive Rendering**: The Lit client parses the streaming response parts and renders interactive components like restaurant item lists or reservation forms. When a user submits a form, a stateful action is sent back to the same endpoint.
 
-Sessions, memory, artifacts, and A2A tasks are stored in memory inside each container instance. They are cleared when an instance stops, and they are not shared between instances.
+> [!NOTE]
+> Streaming is enabled by default. Because A2UI segments reach the client as they are generated, optional Google Places photo replacements (which require a blocking post-processor step) only apply to the final compiled response message. Local and Unsplash fallback images are generated in real-time during the stream.
+> 
+> Sessions, memory, and A2A tasks are maintained **in-memory** within the container instance. They are not persisted to database storage, nor are they shared between multiple autoscaled Cloud Run instances.
 
-## Configure the deployment
+---
 
-Copy the sample environment file before building or deploying:
+## Project Structure & Customization
+
+If you want to customize this agent or reuse it for a different vertical, look at these key directories and files:
+
+| File / Folder | Purpose | Customization Tips |
+| :--- | :--- | :--- |
+| **`agent/agent.py`** | Main agent orchestration, validation, and retry logic. | Adjust retry limits, session limits, or validation thresholds. |
+| **`agent/tools.py`** | Custom python tools, including `get_restaurants` with live Maps Grounding. | Modify search prompts, filtering, or add entirely new tools. |
+| **`agent/prompt_builder.py`** | Dynamically constructs system instructions and UI guidelines. | Customize instructions, specify when to trigger certain templates (forms/lists). |
+| **`agent/restaurant_data.json`** | Pre-defined New York restaurant fallback database. | Replace with your own local directory or database mocks. |
+| **`sdk/`** | Bundled A2UI Agent & Core Python SDK packages. | Handles core JSON parsing, validation, and schema conversion. |
+| **`frontend-src/`** | The Lit web application source files (TypeScript + Vite). | Change UI colors, themes, layout, or vendor dependencies. |
+| **`frontend/`** | Compiled static assets output by the Vite build. | Served directly by the python backend. Do not edit directly! |
+
+---
+
+## Configuration
+
+Before running the build, development server, or deployment scripts, copy the template `.env.example` file:
 
 ```bash
 cp .env.example .env
 ```
 
-Edit `.env` to select the Google Cloud project, Cloud Run service and region, Vertex AI location, model, memory, and local Docker image name. Both `build.sh` and `deploy.sh` load this file automatically. Values in the file take precedence over inherited shell variables. Set `ENV_FILE` to use a file at another path.
+Edit the `.env` file to set your GCP configuration and credentials. Values defined here take precedence over shell environment variables:
 
-### Configuration for live restaurant lookup
+* `IMAGE_NAME`: Local Docker image tag (e.g., `restaurant-finder:local`).
+* `PROJECT_ID`: Your Google Cloud Project ID.
+* `SERVICE_NAME`: The name of the Cloud Run service (defaults to `restaurant-finder`).
+* `REGION`: Target Cloud Run region (defaults to `us-central1`).
+* `GOOGLE_GENAI_USE_VERTEXAI`: Set to `TRUE` to use Vertex AI Gemini models.
+* `MODEL_NAME`: The model used for agent logic and search grounding (e.g., `gemini-3-flash-preview` or `gemini-1.5-flash`).
+* `PORT` & `AGENT_URL`: Local server binding settings (defaults to port `10002` to align with the frontend configuration).
 
-The Maps-grounded restaurant lookup uses the existing `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, and `MODEL_NAME` settings. No new environment variable is required when the application already runs with Vertex AI and the Cloud Run runtime identity.
+---
 
-Live Google Places photos are optional. To try them locally, add a Google Places API key to `.env`:
+## Running Locally
 
-```bash
-GOOGLE_PLACES_API_KEY=your-google-places-api-key
-```
+You can run the application locally either natively with Python (recommended for rapid development and debugging) or inside a local Docker container.
 
-The key must be authorized for the Google Places API used by the application. Restrict the key to the required API and deployment environment.
+### Option A: Running Natively (Python)
 
-When `GOOGLE_PLACES_API_KEY` is set in the shell or `.env`, `deploy.sh` passes it to Cloud Run. If it is absent, the deployment continues to use the local and Unsplash image fallbacks. Passing the key this way stores it as a Cloud Run environment variable. For production deployments, store the key in Secret Manager and expose the secret to the service as `GOOGLE_PLACES_API_KEY`.
+1. **Install Python dependencies**:
+   ```bash
+   pip install -r requirements.txt
+   ```
+   *(Or, if you use [uv](https://github.com/astral-sh/uv), let uv handle requirements during run — see below).*
 
-## A2UI learning scripts
+2. **Build the Frontend**:
+   Compile the Lit source files into the static distribution directory:
+   ```bash
+   ./build-frontend.sh
+   ```
 
-Two scripts in the project root demonstrate the A2UI parsing and validation flow without running the frontend:
+3. **Run the Server**:
+   ```bash
+   python agent/cloud_run_app.py
+   ```
+   *Alternatively, run instantly via `uv`:*
+   ```bash
+   uv run --with-requirements requirements.txt python agent/cloud_run_app.py
+   ```
 
-* `learn_a2ui.py` parses one invalid and one valid A2UI response and checks both against the bundled schema.
-* `learn_a2ui_gemini.py` builds an A2UI system prompt, asks Gemini to generate a reservation interface, and validates the returned A2UI messages.
+4. **Access the App**:
+   Open [http://localhost:10002](http://localhost:10002) in your browser.
 
-Install `uv`, then run the scripts from the project root with the bundled requirements:
+---
+
+### Option B: Running in a Docker Container
+
+1. **Build the Docker Image**:
+   Rebuilds the frontend and packages the entire app into a Docker container:
+   ```bash
+   ./build.sh
+   ```
+
+2. **Run the Container**:
+   Pass your local environment variables into the container and map the configured local port:
+   ```bash
+   docker run -p 10002:10002 --env-file .env restaurant-finder:local
+   ```
+   *(Ensure the `PORT` and `AGENT_URL` variables in your `.env` are set to `10002`).*
+
+3. **Access the App**:
+   Open [http://localhost:10002](http://localhost:10002) in your browser.
+
+---
+
+## Live Google Places Photos (Optional)
+
+To enable live, high-quality images from the Google Places database instead of Unsplash fallbacks, you need a Google Places API key:
+
+1. Enable the **Places API** in your Google Cloud Console.
+2. Generate an API Key and restrict it appropriately for security.
+3. Add the key to your `.env` file:
+   ```bash
+   GOOGLE_PLACES_API_KEY=your-google-places-api-key
+   ```
+
+The `deploy.sh` script will automatically pick up this environment variable and configure it for your Cloud Run service.
+
+> [!CAUTION]
+> For production environments, do not deploy with secrets exposed as raw environment variables. Instead, store your key in **Secret Manager** and map it as a volume or secure environment variable to the Cloud Run service.
+
+---
+
+## A2UI Learning Scripts
+
+The repository includes two utility scripts to test and examine A2UI payload schema parsing, validation, and generation independently of the web frontend:
+
+* `learn_a2ui.py`: Parses and validates two sample A2UI responses (one valid, one invalid) against the schema.
+* `learn_a2ui_gemini.py`: Assembles an A2UI system prompt, requests Gemini to generate a mock booking reservation interface, and validates the returned output.
+
+To execute them using `uv`:
 
 ```bash
 uv run --with-requirements requirements.txt learn_a2ui.py
 uv run --with-requirements requirements.txt learn_a2ui_gemini.py
 ```
 
-The Gemini example uses the credentials loaded from `.env`. These learning scripts are not copied into the Cloud Run image.
+These learning scripts are excluded from the final Cloud Run container image via `.dockerignore`.
 
-## Frontend source
+---
 
-The editable Lit application is in `frontend-src/`. Its A2UI renderer dependencies are vendored under `frontend-src/vendor/`, so the build does not use the parent A2UI checkout or a private package registry. The generated static files are written to `frontend/`, which the Python server includes in the container.
+## Deploying to Cloud Run
 
-Install Node.js 20 or newer, then build only the frontend with:
+The `./deploy.sh` script automates enabling the necessary Google Cloud services, compiling the latest frontend assets, uploading source files to Cloud Build, and establishing the Cloud Run service.
 
-```bash
-./build-frontend.sh
-```
+### GCP IAM & API Requirements
 
-The script uses Corepack and the checked-in Yarn lockfile. It installs the exact dependency versions and replaces the contents of `frontend/` with a production Vite build.
+Before running the deployment script, ensure:
+1. Your CLI is authenticated: `gcloud auth login`
+2. You have selected the correct project: `gcloud config set project YOUR_PROJECT_ID`
 
-## Build locally
+#### Required Cloud APIs
+The deploy script automatically attempts to enable:
+* Cloud Run Admin API (`run.googleapis.com`)
+* Cloud Build API (`cloudbuild.googleapis.com`)
+* Artifact Registry API (`artifactregistry.googleapis.com`)
+* Vertex AI API (`aiplatform.googleapis.com`)
 
-Node.js 20 or newer and Docker are required for a local build.
+*If using live Places photos, you must manually enable the Places API (`places.googleapis.com`).*
 
-```bash
-./build.sh
-```
+#### Required IAM Permissions
+The Google Cloud identity running the container (the **Cloud Run Service Account**) must have the following IAM role to communicate with Gemini:
+* **Vertex AI User** (`roles/aiplatform.user`)
 
-The script rebuilds the frontend before creating the container image. The image name comes from `.env`. To build with a different configuration file, set `ENV_FILE`:
+### Trigger Deployment
 
-```bash
-ENV_FILE=/path/to/test.env ./build.sh
-```
-
-## Deploy to Cloud Run
-
-Install Node.js 20 or newer and the Google Cloud CLI, authenticate it, and run:
+Run the deploy script from the root directory:
 
 ```bash
 ./deploy.sh
 ```
 
-The deploy script rebuilds the frontend before it submits the minimal runtime files to Cloud Build.
-
-The sample `.env.example` uses:
-
-* Project: `xxx`
-* Service: `restaurant-finder`
-* Cloud Run region: `us-central1`
-* Vertex AI location: `global`
-* Model: `gemini-3-flash-preview`
-* Memory: `1Gi`
-
-To deploy with a different configuration file, set `ENV_FILE`:
+To deploy with an alternative configuration file (e.g., for production), override the `ENV_FILE` path:
 
 ```bash
 ENV_FILE=/path/to/production.env ./deploy.sh
 ```
 
-The deployment uses Vertex AI and the Cloud Run runtime identity by default. To use a Gemini API key stored in Secret Manager, provide the existing secret's name:
+To use a Gemini API key (e.g., from Google AI Studio) stored securely in GCP Secret Manager instead of Vertex AI, provide the secret name:
 
 ```bash
 GEMINI_API_KEY_SECRET=my-gemini-key ./deploy.sh
 ```
-
-The service is public because the frontend calls the A2A endpoint directly. The agent stores sessions and tasks in memory, so they are lost when an instance stops or traffic moves to another instance.
